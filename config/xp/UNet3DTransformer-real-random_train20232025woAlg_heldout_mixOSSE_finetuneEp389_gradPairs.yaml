@@ -1,0 +1,38 @@
+# @package _global_
+# Fine-tune of the 1/4 degree mixed run (UNet3DTransformer-real-random_train20232025woAlg_heldout_mixOSSE.yaml)
+# from its epoch-389 checkpoint, with the "pairs" gradient term for the OSE batches:
+# the gradient loss now uses every pair of neighbouring observed target cells (nadir tracks too),
+# instead of Sobel, which needs a full 3x3 observed block (only inside SWOT swaths).
+# Everything else as the original run: same data (mapping_2023_2025), same periods
+# (train 2023-01-01 -> 2025-03-31, val 2025-04-01 -> 2025-07-31), same mixed setup
+# (4 OSE patches with held-out target + 4 OSSE patches per step, osse_weight 0.5, OSSE keeps Sobel).
+# Only the weights are loaded (train_from_pretrained_model): new optimizer, new schedule,
+# epochs counted from 0, lr 1e-5 with cosine decay over 150 epochs, validation every 3 epochs.
+xpname: FinetuneEp389_gradPairs_UNet3DTransformer_bs4n4_mixed_OSSEgapfree_OSEheldout_7nadirNSwot_train20232025withoutAlg_lr1e-5
+
+defaults:
+  - UNet3DTransformer-real-random_train20232025woAlg_heldout_mixOSSE
+  - _self_
+
+model:
+  grad_mode: pairs         # [PAIRS] OSE batches: gradient term from neighbouring observed target cells
+  osse_grad_mode: sobel    # OSSE batches: unchanged (gap-free GLORYS target)
+  opt_fn:
+    lr: 0.00001
+
+trainer:
+  max_epochs: 300          # the cosine schedule follows max_epochs (T_max)
+
+# weights to start from (NOT a resume: optimizer, schedule and epoch counter start fresh)
+ckpt: /Odyssey/private/n23nguye/4dvarnet-global-mapping-Daniel-version/outputs/2026-11-15/UNet3DTransformer_bs4n4_mixed_OSSEgapfree_OSEheldout_7nadirNSwot_train20232025withoutAlg-18-30-25/UNet3DTransformer-real-random_train20232025woAlg_heldout_mixOSSE/checkpoints/val_mse3p26594-epoch389.ckpt
+config_path: /Odyssey/private/n23nguye/4dvarnet-global-mapping-Daniel-version/outputs/2026-11-15/UNet3DTransformer_bs4n4_mixed_OSSEgapfree_OSEheldout_7nadirNSwot_train20232025withoutAlg-18-30-25/.hydra/config.yaml
+
+entrypoints:
+  - _target_: pytorch_lightning.seed_everything
+    seed: 333
+  - _target_: contrib.glorys12.train_from_pretrained_model
+    trainer: ${trainer}
+    lit_mod: ${model}
+    dm: ${datamodule}
+    config_path: ${config_path}
+    ckpt_path: ${ckpt}

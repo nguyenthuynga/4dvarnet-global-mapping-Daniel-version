@@ -1,0 +1,59 @@
+# @package _global_
+# Fine-tune of the 1/8 degree mixed held-out run (UNet3DTransformer-real-random_train20232025woAlg_8thresolution_HeldOutTarget_mixOSSE.yaml)
+# from its epoch-851 weights, for the test constellation (7 nadirs + SWOT) instead of a random number of satellites:
+#   OSE batches : input = SWOT + 6 of the 7 nadirs (SWOT always in), loss on the 1 held-out nadir   (k_min = k_max = 7)
+#   OSSE batches: input = all 7 nadirs + SWOT (AltiKa mask removed), gap-free GLORYS 1/8 target    (k_min = k_max = 8)
+# Everything else as the original run: same data and periods, 2 OSE + 2 OSSE patches per step, osse_weight 0.5,
+# same 1/8 normalisation (evaluate with norm=train).
+# Only the weights are loaded (train_from_pretrained_model): new optimizer, new schedule, epochs counted from 0,
+# lr 1e-5 with cosine decay over 100 epochs, validation every 3 epochs.
+# val_mse now uses SWOT + 6 nadirs as input: it is NOT comparable with the 3.486 of epoch 851 (compare on the test).
+xpname: Resolution8th_FinetuneEp755_fixed7nadirsNSwot_UNet3DTransformer_size384_bs2n2_mixed_OSSEgapfree_OSEheldout_train20232025withoutAlg_lr1e-5
+
+defaults:
+  - UNet3DTransformer-real-random_train20232025woAlg_8thresolution_HeldOutTarget_mixOSSE
+  - _self_
+
+datamodule:
+  _target_: contrib.glorys12.real_random_heldoutloss_OptionAlwayswithSWOTorNOT.MixedOsseOseDataModule
+
+  k_min: 7                 # OSE: 7 of the 8 sources in the input ...
+  k_max: 7
+  always_input: [7]        # [SWOT] ... always including SWOT (index 7 = 8th file of sat_paths, alongtrack_SWOT_real_...)
+                           #        -> the held-out satellite is always one nadir
+  osse:
+    k_min: 8               # OSSE: the 8 masks below in every patch = 7 nadirs + SWOT
+    k_max: 8
+    input_da:
+      target_mask_idx: [0,1,2,3,4,5,6,7]     # only used with mode_target gappy; matches the 8 masks
+      mask_paths:          # AltiKa removed (withheld for the test); a list replaces the parent's list
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_c2n_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_h2b_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_j3n_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_s3a_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_s3b_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_s6alr_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_swon_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_SWOT_2024_365d.nc
+
+model:
+  opt_fn:
+    lr: 1.0e-5
+
+trainer:
+  max_epochs: 100          # the cosine schedule follows max_epochs (T_max)
+
+# weights to start from (NOT a resume: optimizer, schedule and epoch counter start fresh).
+# A copy of val_mse=3.48621-epoch=851.ckpt, kept outside the run folder (its ModelCheckpoint may delete the original).
+ckpt: /Odyssey/private/n23nguye/4dvarnet-global-mapping-Daniel-version/outputs/2026-11-29/Resolution8th_UNet3DTransformer_size384_bs2n2_mixed_OSSEgapfree_OSEheldout_7nadirNSwot_train20232025withoutAlg_precisionbf16mixed_resume-06-44-24/UNet3DTransformer-real-random_train20232025woAlg_8thresolution_HeldOutTarget_mixOSSE_resume/checkpoints/val_mse3p48378-epoch755.ckpt
+config_path: /Odyssey/private/n23nguye/4dvarnet-global-mapping-Daniel-version/outputs/2026-11-29/Resolution8th_UNet3DTransformer_size384_bs2n2_mixed_OSSEgapfree_OSEheldout_7nadirNSwot_train20232025withoutAlg_precisionbf16mixed_resume-06-44-24/.hydra/config.yaml
+
+entrypoints:
+  - _target_: pytorch_lightning.seed_everything
+    seed: 333
+  - _target_: contrib.glorys12.train_from_pretrained_model
+    trainer: ${trainer}
+    lit_mod: ${model}
+    dm: ${datamodule}
+    config_path: ${config_path}
+    ckpt_path: ${ckpt}

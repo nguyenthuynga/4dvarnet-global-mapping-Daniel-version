@@ -1,0 +1,80 @@
+# @package _global_
+# = the 1/8° held-out run (UNet3DTransformer-real-random_train20232025woAlg_8thresolution_HeldOutTarget.yaml)
+#   + OSSE batches in the same training, as in the 1/4° mixed run (..._heldout_mixOSSE.yaml).
+# Each step: one OSE batch (2 patches 15x384x384, held-out target) + one OSSE batch (2 patches,
+# GLORYS 1/8° gap-free target) = same 4 patches per step as the 1/8° held-out run (batch 4).
+#     loss = (1 - osse_weight) * loss_OSE + osse_weight * loss_OSSE   (each averaged over its own pixels)
+# Validation, val_mse and checkpoints: OSE held-out only.
+# Normalisation: the 1/8° stats of the parent file (mean ~0, std 0.045) for both parts
+#   -> evaluate this model with norm=train.
+xpname: Resolution8th_UNet3DTransformer_size384_bs2n2_mixed_OSSEgapfree_OSEheldout_7nadirNSwot_train20232025withoutAlg_precisionbf16mixed
+
+defaults:
+  - UNet3DTransformer-real-random_train20232025woAlg_8thresolution_HeldOutTarget   # 1/8° tracks, patch 384, norm_stats, bf16
+  - _self_
+
+datamodule:
+  _target_: contrib.glorys12.real_random_heldoutloss.MixedOsseOseDataModule
+  target_mode: heldout           # OSE loss only on the satellites not given as input
+  domains:                       # OSE period from 01/2023 (same as the parent files, written here to be explicit)
+    train:
+      time: {_target_: builtins.slice, _args_: ['2023-01-01', '2025-03-31']}
+    val:
+      time: {_target_: builtins.slice, _args_: ['2025-04-01', '2025-07-31']}
+    test: null
+  dl_kw: {batch_size: 2}         # OSE half of each step (was 4); num_workers stays 8
+  osse:   # 1/8° GLORYS target + 1/8° masks from unet-osse-random-UNet2D_GAPFREEtarget_8th.yaml,
+          # the rest as in the 1/4° mixed run
+    _target_: contrib.glorys12.real_random_osse.RealRandomOSSEDataModule
+    mode_target: gapfree
+    k_min: 2
+    k_max: 7
+    input_da:
+      _target_: contrib.glorys12.real_random_osse.load_glorys12_osse_masks
+      tgt_path: /SCRATCH/n23nguye/glorys12_2010_2019_daily_sla_8th_gridded_from_alongtrack_float32.nc
+      tgt_var: tgt
+      mask_var: mask
+      target_mask_idx: [0,1,2,3,4,5,6,7,8]
+      mask_paths:
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_alg_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_c2n_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_h2b_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_j3n_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_s3a_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_s3b_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_s6alr_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_swon_2024_365d.nc
+        - /SCRATCH/n23nguye/mapping_2023_2025_8th/mask_SWOT_2024_365d.nc
+    domains:
+      train:
+        time: {_target_: builtins.slice, _args_: ['2010-01-01', '2017-10-31']}
+      val:
+        time: {_target_: builtins.slice, _args_: ['2017-12-01', '2018-11-30']}
+      test: null
+    xrds_kw:
+      train:
+        patch_dims: ${datamodule.xrds_kw.train.patch_dims}     # must equal the OSE patch (15 x 384 x 384)
+        strides: {time: 1, lat: 32, lon: 32}                   # 4° step, as in the 1/8° OSSE run
+        domain_limits: ${domain.train}
+        noise: 0.03
+        noise_type: gaussian+uniform
+        periodic_dim: lon
+        padded_dim: lat
+      val:   # not used (validation is OSE only); same patches as the OSE validation of the parent
+        patch_dims: {time: 15, lat: 512, lon: 512}
+        strides: {time: 1, lat: 136, lon: 488}
+        domain_limits: ${domain.train}
+        noise: 0.03
+        noise_type: uniform-constant
+    dl_kw: {batch_size: 2, num_workers: 8}     # OSSE half of each step
+    norm_stats: ${datamodule.norm_stats}        # same 1/8° normalisation as the OSE part
+
+model:
+  _target_: contrib.glorys12.real_random_heldoutloss.LitUnetReal   # needed: it runs the two-source step
+  min_tgt_frac: 0.002      # held-out targets are sparse: skip fewer batches (default 0.02)
+  osse_weight: 0.5         # share of the OSSE loss (0 = pure OSE, 1 = pure OSSE)
+  osse_grad_mode: sobel    # gap-free OSSE target: the usual Sobel gradient term
+  # grad_mode (OSE part) stays "sobel" as in both parent runs
+
+# trainer (from the parent): precision bf16-mixed, limit_train_batches 1000
+#   -> 1000 steps x (2 OSE + 2 OSSE patches) = same 4000 patches per epoch as the 1/8° held-out run

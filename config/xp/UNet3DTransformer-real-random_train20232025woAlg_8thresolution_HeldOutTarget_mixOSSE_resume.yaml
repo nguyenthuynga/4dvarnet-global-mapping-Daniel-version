@@ -1,0 +1,17 @@
+# @package _global_
+# = the 1/8° held-out run (UNet3DTransformer-real-random_train20232025woAlg_8thresolution_HeldOutTarget.yaml)
+#   + OSSE batches in the same training, as in the 1/4° mixed run (..._heldout_mixOSSE.yaml).
+# Each step: one OSE batch (2 patches 15x384x384, held-out target) + one OSSE batch (2 patches,
+# GLORYS 1/8° gap-free target) = same 4 patches per step as the 1/8° held-out run (batch 4).
+#     loss = (1 - osse_weight) * loss_OSE + osse_weight * loss_OSSE   (each averaged over its own pixels)
+# Validation, val_mse and checkpoints: OSE held-out only.
+# Normalisation: the 1/8° stats of the parent file (mean ~0, std 0.045) for both parts
+#   -> evaluate this model with norm=train.
+xpname: Resolution8th_UNet3DTransformer_size384_bs2n2_mixed_OSSEgapfree_OSEheldout_7nadirNSwot_train20232025withoutAlg_precisionbf16mixed_resume
+
+defaults:
+  - UNet3DTransformer-real-random_train20232025woAlg_8thresolution_HeldOutTarget_mixOSSE
+  - _self_
+
+# Lightning restores the weights, the optimizer, the LR schedule and the epoch counter from this file.
+ckpt: /Odyssey/private/n23nguye/4dvarnet-global-mapping-Daniel-version/outputs/2026-11-20/Resolution8th_UNet3DTransformer_size384_bs2n2_mixed_OSSEgapfree_OSEheldout_7nadirNSwot_train20232025withoutAlg_precisionbf16mixed-10-24-53/UNet3DTransformer-real-random_train20232025woAlg_8thresolution_HeldOutTarget_mixOSSE/checkpoints/val_mse3p62298-epoch377.ckpt

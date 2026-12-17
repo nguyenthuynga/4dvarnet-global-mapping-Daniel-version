@@ -63,10 +63,11 @@ def load_real_satellites(sat_paths, var="sla", **_ignored):
 
 
 class RealRandomDataModule(BaseDataModule):
-    def __init__(self, *args, k_min=1, k_max=None, target_mode="all", **kwargs):
+    def __init__(self, *args, k_min=1, k_max=None, target_mode="all", always_input=None, **kwargs):
         self.k_min = k_min
         self.k_max = k_max
         self.target_mode = target_mode       # [HELDOUT 1] "all" (default) or "heldout"
+        self.always_input = always_input     # [SWOT 1] satellites (index in sat_paths) put in every input; None = off
         super().__init__(*args, **kwargs)
         self.sats = self.input_da            # the (sat, time, lat, lon) DataArray
 
@@ -93,19 +94,35 @@ class RealRandomDataModule(BaseDataModule):
         )
 
     def setup(self, stage="test"):
-        self.train_ds = RealRandomDataset(
-            self.sats.sel(self.domains["train"]),
-            **self.xrds_kw["train"],
-            postpro_fn=self.post_fn("train"),
-            k_min=self.k_min, k_max=self.k_max,
-            target_mode=self.target_mode,    # [HELDOUT 2]
-        )
+        # [PERIODS 1] optional domains.train_periods: a list of periods used instead of domains.train.
+        # One dataset per period, joined: no 15-day window crosses the gap between two periods.
+        # Without train_periods: domains.train as before.
+        train_doms = self.domains.get("train_periods") or self.domains["train"]
+        if hasattr(train_doms, "keys"):          # a single period: unchanged behaviour
+            train_doms = [train_doms]
+        parts = [
+            RealRandomDataset(
+                self.sats.sel(dom),
+                **self.xrds_kw["train"],
+                postpro_fn=self.post_fn("train"),
+                k_min=self.k_min, k_max=self.k_max,
+                target_mode=self.target_mode,    # [HELDOUT 2]
+                always_input=self.always_input,  # [SWOT 1]
+            )
+            for dom in train_doms
+        ]
+        # [PERIODS 2]
+        self.train_ds = parts[0] if len(parts) == 1 else torch.utils.data.ConcatDataset(parts)
+        if len(parts) > 1:
+            print(f"[periods] training on {len(parts)} periods, patches per period: "
+                  f"{[len(p) for p in parts]}", flush=True)
         self.val_ds = RealRandomDataset(
             self.sats.sel(self.domains["val"]),
             **self.xrds_kw["val"],
             postpro_fn=self.post_fn("val"),
             k_min=self.k_min, k_max=self.k_max,
             target_mode=self.target_mode,    # [HELDOUT 2]
+            always_input=self.always_input,  # [SWOT 1]
         )
 
     def val_dataloader(self):
@@ -135,7 +152,7 @@ class MixedOsseOseDataModule(RealRandomDataModule):
 class RealRandomDataset(torch.utils.data.Dataset):
     def __init__(self, sats, patch_dims, domain_limits=None, strides=None,
                  postpro_fn=None, noise=None, noise_type=None,
-                 k_min=1, k_max=None, target_mode="all", **kwargs):
+                 k_min=1, k_max=None, target_mode="all", always_input=None, **kwargs):
         super().__init__()
         self.return_coords = False
         self.postpro_fn = postpro_fn
@@ -149,6 +166,12 @@ class RealRandomDataset(torch.utils.data.Dataset):
         assert target_mode == "all" or self.k_max < self.n_sat, \
             "target_mode='heldout' needs k_max < number of satellites"
         self.target_mode = target_mode
+        # [SWOT 2] optional: these satellites are in every input (e.g. [7] = SWOT, 8th file of sat_paths);
+        # the other k - len(always_input) are drawn at random among the rest. None: unchanged behaviour.
+        self.always_input = np.array(sorted(always_input or []), dtype=int)
+        assert all(0 <= i < self.n_sat for i in self.always_input), \
+            f"always_input: index out of range (pool of {self.n_sat} satellites)"
+        assert len(self.always_input) <= self.k_min, "always_input: more satellites than k_min"
 
         self.patch_dims = patch_dims
         self.strides = strides or {}
@@ -220,7 +243,12 @@ class RealRandomDataset(torch.utils.data.Dataset):
 
         # input = union of a random k-subset ; target = union of ALL satellites
         k = int(self._rng.integers(self.k_min, self.k_max + 1))
-        idx = self._rng.choice(self.n_sat, size=k, replace=False)
+        if len(self.always_input):   # [SWOT 3] fixed satellites + random ones among the others
+            rest = np.setdiff1d(np.arange(self.n_sat), self.always_input)
+            idx = np.concatenate([self.always_input,
+                                  self._rng.choice(rest, size=k - len(self.always_input), replace=False)])
+        else:
+            idx = self._rng.choice(self.n_sat, size=k, replace=False)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)   # all-NaN cells
             if self.target_mode == "heldout":
